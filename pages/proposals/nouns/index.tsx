@@ -192,9 +192,12 @@ export default function NounsProposalsPage({
                   </div>
                 </div>
 
-                <p className="max-w-[520px] text-base leading-snug text-secondary">
-                  Nouns DAO proposals for Yellow Collective meta-governance.
-                </p>
+                <div className="max-w-[520px] space-y-1 text-base leading-snug lg:text-right">
+                  <p className="text-secondary">Nouns DAO proposals for Yellow Collective meta-governance.</p>
+                  <p className="font-semibold text-skin-base">
+                    Yellow Collective voting on these proposals is paused until an alternative to Snapshot is implemented.
+                  </p>
+                </div>
               </div>
 
               <div className="flex flex-col gap-5">
