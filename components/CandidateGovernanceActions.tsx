@@ -47,7 +47,14 @@ type SentAction = {
 };
 
 const buttonClass = "w-full rounded-xl border border-skin-stroke bg-accent px-4 py-2.5 text-center font-heading font-bold text-secondary disabled:cursor-not-allowed disabled:opacity-55";
-const connectButtonClass = "yc-dark-submit-blue min-h-11 w-full rounded-[18px] bg-[#0066cc] px-4 py-3 text-center font-heading text-base leading-tight text-white shadow-[0px_4.02px_0px_0px_#004c99] transition enabled:hover:bg-[#075eae] enabled:hover:shadow-[0px_6px_0px_0px_#004c99] motion-safe:enabled:hover:-translate-y-0.5 motion-safe:enabled:active:translate-y-1 enabled:active:!shadow-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[rgb(var(--color-proposal-highlighted))] disabled:cursor-not-allowed disabled:opacity-55";
+const raisedButtonClass = "min-h-11 rounded-[18px] px-4 py-3 text-center font-heading text-base leading-tight text-white shadow-[0px_4.02px_0px_0px_var(--candidate-action-shadow)] transition enabled:hover:shadow-[0px_6px_0px_0px_var(--candidate-action-shadow)] motion-safe:enabled:hover:-translate-y-0.5 motion-safe:enabled:active:translate-y-1 enabled:active:!shadow-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[rgb(var(--color-proposal-highlighted))] disabled:cursor-not-allowed disabled:opacity-55";
+const signalButtonTones: Record<CandidateSignal, string> = {
+  NONE: "yc-dark-submit-blue bg-[#0066cc] enabled:hover:bg-[#075eae] [--candidate-action-shadow:#004c99]",
+  FOR: "bg-[#15803d] enabled:hover:bg-[#166534] [--candidate-action-shadow:#14532d]",
+  AGAINST: "bg-skin-proposal-danger enabled:hover:bg-[#b91c1c] [--candidate-action-shadow:#a90f0c]",
+  ABSTAIN: "bg-skin-proposal-muted enabled:hover:bg-[#626262] [--candidate-action-shadow:#4f4f4f]",
+};
+const blueButtonClass = `${raisedButtonClass} ${signalButtonTones.NONE}`;
 const secondaryButtonClass = "rounded-lg border border-skin-stroke px-3 py-2 font-heading text-sm font-bold disabled:cursor-not-allowed disabled:opacity-55";
 const statusLabels = {
   sign: "Confirm the sponsorship signature in your wallet.",
@@ -435,7 +442,7 @@ export default function CandidateGovernanceActions({ candidate, historic, onRefr
             {discussionLink}
             <div className="min-w-[8rem] flex-1 space-y-3">
               {!address ? (
-                <button type="button" className={connectButtonClass} onClick={openConnectModal} disabled={!openConnectModal}>Connect wallet</button>
+                <button type="button" className={`${blueButtonClass} w-full`} onClick={openConnectModal} disabled={!openConnectModal}>Connect wallet</button>
               ) : !onBase ? (
                 switchNetworkAsync ? (
                   <button type="button" className={buttonClass} onClick={() => {
@@ -465,7 +472,7 @@ export default function CandidateGovernanceActions({ candidate, historic, onRefr
                 <p className="text-sm font-semibold">You sponsored this revision.</p>
               ) : support.viewerVotes > 0n && support.calls.targets.length > 0 ? (
                 <>
-                  <button type="button" className={buttonClass} disabled={busy || !signer} onClick={() =>
+                  <button type="button" className={`${raisedButtonClass} ${signalButtonTones[effectiveSignal]} w-full`} disabled={busy || !signer} onClick={() =>
                     signedCurrent ? void withAction("publish", publishSponsorship) : void withAction("sign", signSponsorship)}>
                     {signedCurrent ? "Publish sponsorship" : "Sign sponsorship"}
                   </button>
@@ -495,10 +502,9 @@ export default function CandidateGovernanceActions({ candidate, historic, onRefr
                   </select>
                 </label>
               )}
-              <button type="submit" className={secondaryButtonClass} disabled={busy || !signer || (!comment.trim() && effectiveSignal === "NONE")}>
+              <button type="submit" className={blueButtonClass} disabled={busy || !signer || (!comment.trim() && effectiveSignal === "NONE")}>
                 Publish {effectiveSignal === "NONE" ? "comment" : "signal"}
               </button>
-              <p className="text-sm text-skin-muted">Publishing records this entry on Base.</p>
             </form>
           )}
         </div>
