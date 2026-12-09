@@ -490,21 +490,23 @@ export default function CandidateGovernanceActions({ candidate, historic, onRefr
               <textarea id="candidate-comment" rows={3} maxLength={MAX_CANDIDATE_COMMENT_LENGTH}
                 className="w-full rounded-lg border border-skin-stroke bg-skin-backdrop p-2 text-skin-base"
                 value={comment} disabled={busy} onChange={(event) => setComment(event.target.value)} />
-              {support.viewerCanSignal && (
-                <label className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                  Signal
-                  <select className="rounded-lg border border-skin-stroke bg-skin-backdrop px-2 py-1 text-skin-base"
-                    value={effectiveSignal} disabled={busy} onChange={(event) => setSignal(event.target.value as CandidateSignal)}>
-                    <option value="NONE">No signal</option>
-                    <option value="FOR">For</option>
-                    <option value="AGAINST">Against</option>
-                    <option value="ABSTAIN">Abstain</option>
-                  </select>
-                </label>
-              )}
-              <button type="submit" className={`${raisedButtonClass} ${signalButtonTones[effectiveSignal]}`} disabled={busy || !signer || (!comment.trim() && effectiveSignal === "NONE")}>
-                Publish {effectiveSignal === "NONE" ? "comment" : "signal"}
-              </button>
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                {support.viewerCanSignal && (
+                  <label className="flex shrink-0 items-center gap-1.5 text-sm sm:gap-2">
+                    Signal
+                    <select className="rounded-lg border border-skin-stroke bg-skin-backdrop px-2 py-1 text-skin-base"
+                      value={effectiveSignal} disabled={busy} onChange={(event) => setSignal(event.target.value as CandidateSignal)}>
+                      <option value="NONE">No signal</option>
+                      <option value="FOR">For</option>
+                      <option value="AGAINST">Against</option>
+                      <option value="ABSTAIN">Abstain</option>
+                    </select>
+                  </label>
+                )}
+                <button type="submit" className={`${raisedButtonClass} ${signalButtonTones[effectiveSignal]} min-w-0 max-sm:px-2`} disabled={busy || !signer || (!comment.trim() && effectiveSignal === "NONE")}>
+                  Publish {effectiveSignal === "NONE" ? "comment" : "signal"}
+                </button>
+              </div>
             </form>
           )}
         </div>
