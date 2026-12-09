@@ -1,4 +1,5 @@
 import WalletIdentityLink from "@/components/WalletIdentityLink";
+import GovernanceDetailHeading from "@/components/GovernanceDetailHeading";
 import { useDAOAddresses, useGetAllProposals } from "hooks/fetch";
 import { TOKEN_CONTRACT } from "constants/addresses";
 import Image from "next/image";
@@ -7,7 +8,6 @@ import Layout from "@/components/Layout";
 import { getProposalName } from "@/utils/getProposalName";
 import ProposalStatus from "@/components/ProposalStatus";
 import Link from "next/link";
-import { ArrowLeftIcon } from "@heroicons/react/20/solid";
 import { getProposalDescription } from "@/utils/getProposalDescription";
 import ModalWrapper from "@/components/ModalWrapper";
 import VoteModal from "@/components/VoteModal";
@@ -24,37 +24,58 @@ import {
 } from "@/services/nouns-builder/governor";
 import useSWR from "swr";
 import { useUserVotes } from "@/hooks/fetch/useUserVotes";
+import { useProposalRevision } from "@/hooks/fetch/useProposalRevision";
+import { useProposalEditStatus } from "@/hooks/fetch/useProposalEditStatus";
 import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
-import { findProposalByRouteParam } from "@/utils/proposal-routing";
+import {
+  findProposalByRouteParam,
+  getYellowProposalRevisionPath,
+} from "@/utils/proposal-routing";
+import {
+  getProposalEditAvailability,
+  PROPOSAL_STATE_REPLACED,
+  PROPOSAL_STATE_UPDATABLE,
+} from "@/utils/proposal-lifecycle";
+import { useAccount } from "wagmi";
 
 const proposalMarkdownClassName =
   "prose prose-skin mt-4 max-w-[90vw] break-words prose-img:w-auto prose-headings:font-heading prose-h2:text-3xl prose-h2:leading-tight prose-h3:text-2xl prose-h3:leading-tight prose-h4:text-xl prose-h4:leading-snug prose-h5:text-lg prose-h5:leading-snug prose-h6:text-base prose-h6:leading-snug sm:max-w-[1000px]";
 
 export default function ProposalComponent() {
-  const [onchainState, setOnchainState] = useState<number>();
+  const { address: account } = useAccount();
   const { data: addresses } = useDAOAddresses({
     tokenContract: TOKEN_CONTRACT,
   });
-  const { data: proposals } = useGetAllProposals({
+  const { data: proposals, error: proposalsError } = useGetAllProposals({
     governorContract: addresses?.governor,
   });
 
   const router = useRouter();
   const { proposalid } = router.query;
 
-  const proposal = findProposalByRouteParam(proposals, proposalid);
+  const listedProposal = findProposalByRouteParam(proposals, proposalid);
+  const identifier = typeof proposalid === "string" ? proposalid : undefined;
+  const { data: revision, error: revisionError, mutate: refreshRevision } = useProposalRevision(
+    addresses?.governor,
+    listedProposal ? undefined : identifier
+  );
+  const proposal = listedProposal ?? revision ?? undefined;
   const proposalNumber = proposal?.proposalNumber || 0;
-
-  useEffect(() => {
-    setOnchainState(undefined);
-  }, [proposal?.proposalId]);
+  const live = useProposalEditStatus(
+    addresses?.governor,
+    proposal?.proposalId === PREVIEW_PROPOSAL_ID ? undefined : proposal?.proposalId,
+    Boolean(proposal?.updatePeriodEnd || proposal?.isSigned || proposal?.replacedBy)
+  );
 
   useEffect(() => {
     if (
       !proposal ||
+      proposal.replacedBy ||
+      proposal.updatePeriodEnd ||
+      proposal.updateCount ||
       router.pathname !== "/proposals/[proposalid]" ||
       typeof proposalid !== "string" ||
       /^\d+$/.test(proposalid)
@@ -75,17 +96,40 @@ export default function ProposalComponent() {
       : undefined
   );
 
-  if (!proposal)
+  if (!proposal) {
+    const isNumeric = typeof identifier === "string" && /^\d+$/.test(identifier);
+    const isHash = typeof identifier === "string" && /^0x[a-f\d]{64}$/i.test(identifier);
+    const missing = router.isReady && (
+      (!isNumeric && !isHash) || (isNumeric && proposals) || revision === null
+    );
+    const readFailed = (isNumeric && proposalsError) || revisionError;
     return (
       <Layout>
-        <div className="flex items-center justify-around mt-8">
-          <Image src={"/spinner.svg"} alt="spinner" width={30} height={30} />
+        <div className="mt-8 text-center" role={readFailed ? "alert" : "status"}>
+          {readFailed ? "Unable to load this proposal." : missing
+            ? "Proposal not found. Recent transactions can take time to appear."
+            : "Loading proposal…"}
+          {isHash && (missing || readFailed) && (
+            <button type="button" className="ml-2 underline" onClick={() => void refreshRevision()}>
+              Check again
+            </button>
+          )}
         </div>
       </Layout>
     );
+  }
 
-  const displayedProposal =
-    onchainState === undefined ? proposal : { ...proposal, state: onchainState };
+  const displayedProposal = { ...proposal, state: live.state ?? proposal.state };
+  const deadline = live.deadline ?? proposal.updatePeriodEnd;
+  const replacedBy = live.replacedBy ?? proposal.replacedBy;
+  const signers = live.signers ?? proposal.signers ?? [];
+  const canEdit =
+    getProposalEditAvailability({
+      state: live.state,
+      signers: live.signers,
+      proposer: proposal.proposal.proposer,
+      account,
+    }) === "editable";
   const { forVotes, againstVotes, abstainVotes, voteEnd, voteStart } =
     displayedProposal.proposal;
 
@@ -108,7 +152,7 @@ export default function ProposalComponent() {
   const getTime = (timestamp: number) => {
     const date = new Date(timestamp * 1000);
 
-    const hours = date.getHours() % 12;
+    const hours = date.getHours() % 12 || 12;
     const minutes = date.getMinutes().toString().padStart(2, "0");
 
     return `${hours}:${minutes} ${date.getHours() >= 12 ? "PM" : "AM"}`;
@@ -117,36 +161,13 @@ export default function ProposalComponent() {
   return (
     <Layout>
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex min-w-0 items-start">
-          <Link
-            href="/proposals"
-            className="yc-dark-yellow-button mr-3 flex h-11 min-h-[2.75rem] w-11 min-w-[2.75rem] flex-none items-center justify-center rounded-full border border-skin-stroke bg-white shadow-[0px_4.02px_0px_0px_rgb(var(--color-shadow-neutral))] transition hover:-translate-y-0.5 hover:bg-[#fff7bf] hover:shadow-[0px_6px_0px_0px_rgb(var(--color-shadow-neutral))] active:translate-y-1 active:shadow-none sm:mr-4"
-          >
-            <ArrowLeftIcon className="h-4 text-skin-base" />
-          </Link>
-
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <div className="mr-0 font-heading text-lg text-skin-base sm:mr-2 sm:text-2xl">
-                Proposal {proposalNumber}
-              </div>
-              <ProposalStatus
-                proposal={displayedProposal}
-                className="w-auto shrink-0 px-2 py-1 text-xs sm:w-24 sm:text-base"
-              />
-            </div>
-            <div className="mt-2 break-words font-heading text-[34px] font-semibold leading-[0.95] text-skin-base sm:text-5xl">
-              {getProposalName(proposal.description)}
-            </div>
-            <div className="mt-3 text-lg font-heading text-skin-muted sm:mt-4 sm:text-2xl">
-              Proposed by{" "}
-              <WalletIdentityLink
-                address={proposal.proposal.proposer}
-                className="text-skin-highlighted underline"
-              />
-            </div>
-          </div>
-        </div>
+        <GovernanceDetailHeading
+          back={{ href: "/proposals", label: "Back to proposals" }}
+          label={`Proposal ${proposalNumber}`}
+          status={<ProposalStatus proposal={displayedProposal} className="w-auto shrink-0 px-2 py-1 text-xs sm:w-24 sm:text-base" />}
+          title={getProposalName(proposal.description)}
+          proposer={proposal.proposal.proposer}
+        />
 
         <div className="w-full sm:w-auto">
           <VoteButton
@@ -156,10 +177,61 @@ export default function ProposalComponent() {
           <ProposalLifecycleAction
             proposal={proposal}
             governorAddress={addresses?.governor}
-            onStateChange={setOnchainState}
           />
+          {canEdit && (
+            <Link
+              href={`/create-proposal?edit=${proposal.proposalId}`}
+              className="inline-flex rounded-xl bg-accent px-4 py-3 font-heading text-[#212529]"
+            >
+              Edit proposal
+            </Link>
+          )}
         </div>
       </div>
+
+      {(replacedBy || proposal.replaces || proposal.candidateId || signers.length > 0 ||
+        displayedProposal.state === PROPOSAL_STATE_UPDATABLE) && (
+        <section aria-label="Proposal revisions and sponsors" className="yc-dark-surface my-5 space-y-3 rounded-2xl border border-skin-stroke bg-white p-5">
+          {displayedProposal.state === PROPOSAL_STATE_UPDATABLE && deadline ? (
+            <p>Editable until {getDate(deadline)} at {getTime(deadline)}. The voting schedule stays fixed when a proposal is edited.</p>
+          ) : null}
+          {displayedProposal.state === PROPOSAL_STATE_UPDATABLE && (proposal.isSigned || signers.length > 0) && (
+            <p>Editing a sponsored proposal requires fresh sponsor signatures. Sponsored proposal updates are unavailable on this site.</p>
+          )}
+          {displayedProposal.state === PROPOSAL_STATE_REPLACED && replacedBy && (
+            <p>This revision was replaced.{" "}
+              <Link href={getYellowProposalRevisionPath(replacedBy)} className="font-semibold underline">
+                View replacement
+              </Link>
+            </p>
+          )}
+          {proposal.replaces && (
+            <div>
+              <Link href={getYellowProposalRevisionPath(proposal.replaces)} className="font-semibold underline">
+                View previous revision
+              </Link>
+              {proposal.updateMessage && <p className="mt-1 whitespace-pre-wrap break-words">{proposal.updateMessage}</p>}
+            </div>
+          )}
+          {proposal.candidateId && (
+            <Link href={`/candidates/${proposal.candidateId}`} className="block font-semibold underline">
+              View originating candidate
+            </Link>
+          )}
+          {signers.length > 0 && (
+            <div>
+              <h2 className="font-heading">Sponsors</h2>
+              <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                {signers.map((signer) => (
+                  <li key={signer}>
+                    <WalletIdentityLink address={signer} className="break-all underline" />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
 
       <ProposalVoteSummary
         votes={[

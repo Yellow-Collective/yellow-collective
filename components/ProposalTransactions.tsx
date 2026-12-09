@@ -20,9 +20,11 @@ type EtherActorResponse = {
 export default function ProposalTransactions({
   transactions,
   className = "",
+  showRawCalldata = false,
 }: {
   transactions: ProposalTransactionItem[];
   className?: string;
+  showRawCalldata?: boolean;
 }) {
   return (
     <section
@@ -36,6 +38,7 @@ export default function ProposalTransactions({
           <ProposalTransaction
             key={`${transaction.target}-${index}`}
             transaction={transaction}
+            showRawCalldata={showRawCalldata}
           />
         ))
       ) : (
@@ -49,8 +52,10 @@ export default function ProposalTransactions({
 
 const ProposalTransaction = ({
   transaction,
+  showRawCalldata,
 }: {
   transaction: ProposalTransactionItem;
+  showRawCalldata: boolean;
 }) => {
   const { target, value, calldata, signature } = transaction;
   const { data, error } = useSWR<EtherActorResponse>(
@@ -59,7 +64,8 @@ const ProposalTransaction = ({
       : undefined
   );
   const valueBN = BigNumber.from(value || 0);
-  const functionName = signature || data?.functionName || "transfer";
+  const hasCalldata = Boolean(calldata && calldata !== "0x");
+  const functionName = signature || data?.functionName || (showRawCalldata && hasCalldata ? "call" : "transfer");
 
   const linkIfAddress = (value: string) => {
     if (ethers.utils.isAddress(value)) {
@@ -84,9 +90,9 @@ const ProposalTransaction = ({
       {!valueBN.isZero() && (
         <div className="ml-4">{`${ethers.utils.formatEther(valueBN)} ETH`}</div>
       )}
-      {(!data?.decoded || error || signature) &&
-        calldata &&
-        calldata !== "0x" && <div className="ml-4 break-words">{calldata}</div>}
+      {(!data?.decoded || error || signature) && hasCalldata && !showRawCalldata && (
+        <div className="ml-4 break-words">{calldata}</div>
+      )}
       {!signature &&
         data?.decoded?.map((decoded, index) => (
           <div className="ml-4" key={index}>
@@ -94,6 +100,12 @@ const ProposalTransaction = ({
           </div>
         ))}
       <div>{")"}</div>
+      {showRawCalldata && hasCalldata && (
+        <details className="mt-3 text-sm">
+          <summary className="cursor-pointer font-semibold">Raw calldata</summary>
+          <code className="mt-1 block break-all">{calldata}</code>
+        </details>
+      )}
     </div>
   );
 };

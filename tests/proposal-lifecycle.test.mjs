@@ -26,8 +26,36 @@ vm.runInNewContext(transpiled.outputText, {
   exports: lifecycleModule.exports,
 });
 
-const { formatExecutionCountdown, getProposalLifecycleAction } =
+const { formatExecutionCountdown, getProposalLifecycleAction, getIndexedProposalState, getProposalEditAvailability } =
   lifecycleModule.exports;
+
+test("v3 index state uses the fixed edit deadline and recognizes replacement", () => {
+  const indexed = {
+    vetoed: false, canceled: false, executed: false, queued: false,
+    updatePeriodEnd: 110, voteStart: 120, voteEnd: 180, expiresAt: 0,
+    forVotes: 5, againstVotes: 2, quorumVotes: 5,
+  };
+  assert.equal(getIndexedProposalState({ ...indexed, now: 109 }), 9);
+  assert.equal(getIndexedProposalState({ ...indexed, now: 110 }), 0);
+  assert.equal(getIndexedProposalState({ ...indexed, now: 120 }), 1);
+  assert.equal(getIndexedProposalState({ ...indexed, now: 180 }), 4);
+  assert.equal(getIndexedProposalState({ ...indexed, now: 200, queued: true, expiresAt: 200 }), 5);
+  assert.equal(getIndexedProposalState({ ...indexed, now: 201, queued: true, expiresAt: 200 }), 6);
+  assert.equal(getIndexedProposalState({ ...indexed, now: 109, canceled: true, replaced: true }), 10);
+  assert.equal(getIndexedProposalState({ ...indexed, now: 109, updatePeriodEnd: 0 }), 0);
+});
+
+test("only the unsigned proposal's creator can edit in the live Updatable state", () => {
+  const proposer = "0x123abc";
+  const base = { state: 9, account: "0x123AbC", proposer, signers: [] };
+  assert.equal(getProposalEditAvailability(base), "editable");
+  assert.equal(getProposalEditAvailability({ ...base, account: "0x456" }), "wrong-owner");
+  assert.equal(getProposalEditAvailability({ ...base, account: undefined }), "wrong-owner");
+  assert.equal(getProposalEditAvailability({ ...base, signers: undefined }), "checking");
+  assert.equal(getProposalEditAvailability({ ...base, signers: ["0x456"] }), "sponsored");
+  assert.equal(getProposalEditAvailability({ ...base, state: 0 }), "closed");
+  assert.equal(getProposalEditAvailability({ ...base, state: 10 }), "closed");
+});
 
 test("state 4 produces the queue action", () => {
   assert.equal(
@@ -82,8 +110,8 @@ test("missing ETA is surfaced instead of enabling execution", () => {
   }
 });
 
-test("expired and executed proposals produce no action", () => {
-  for (const state of [6, 7]) {
+test("expired, executed, updatable and replaced proposals produce no queue or execute action", () => {
+  for (const state of [6, 7, 9, 10]) {
     assert.equal(
       getProposalLifecycleAction({
         state,

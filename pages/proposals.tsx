@@ -1,5 +1,6 @@
 import Layout from "@/components/Layout";
 import ProposalStatus from "@/components/ProposalStatus";
+import { governanceCardClass, governanceCreateButtonClass, governanceSecondaryButtonClass } from "@/components/governance-styles";
 import { getProposalName } from "@/utils/getProposalName";
 import { Proposal } from "@/services/nouns-builder/governor";
 import { TOKEN_CONTRACT } from "constants/addresses";
@@ -9,6 +10,7 @@ import Head from "next/head";
 import Link from "next/link";
 import { useDAOAddresses, useGetAllProposals } from "hooks";
 import { getYellowProposalPath } from "@/utils/proposal-routing";
+import { PROPOSAL_STATE_UPDATABLE } from "@/utils/proposal-lifecycle";
 
 type ProposalsPageProps = {
   nounsMetagovEnabled: boolean;
@@ -61,11 +63,17 @@ const getDaysFromNow = (timestamp: number, futurePrefix: string) => {
 const getTimingLabel = (proposal: Proposal) => {
   const now = Date.now() / 1000;
 
-  if (now <= proposal.proposal.voteEnd) {
+  if (proposal.state === PROPOSAL_STATE_UPDATABLE && proposal.updatePeriodEnd) {
+    return `Editable until ${formatDate(proposal.updatePeriodEnd)}`;
+  }
+  if (proposal.state === 0 && proposal.proposal.voteStart > now) {
+    return getDaysFromNow(proposal.proposal.voteStart, "Voting starts");
+  }
+  if (proposal.state === 1 && now < proposal.proposal.voteEnd) {
     return getDaysFromNow(proposal.proposal.voteEnd, "Ends");
   }
-  if (proposal.state === 5) {
-    return getDaysFromNow(proposal.proposal.voteEnd, "Expires");
+  if (proposal.state === 5 && proposal.expiresAt) {
+    return getDaysFromNow(proposal.expiresAt, "Expires");
   }
   if (proposal.state === 7) {
     return getDaysFromNow(proposal.proposal.timeCreated, "Created");
@@ -117,12 +125,20 @@ export default function ProposalsPage({
                 </div>
               )}
             </div>
-            <Link
-              href="/create-proposal"
-              className="w-full max-w-[248px] rounded-[18px] bg-[#1d9bf0] px-6 py-3 text-center font-heading text-lg leading-none text-white shadow-[0px_4.02px_0px_0px_#0f5f99] transition hover:-translate-y-0.5 hover:bg-[#45adf5] hover:shadow-[0px_6px_0px_0px_#0f5f99] active:translate-y-1 active:shadow-none md:w-auto md:max-w-none md:text-xl"
-            >
-              Create proposal
-            </Link>
+            <div className="flex w-full flex-wrap items-center justify-center gap-3 md:w-auto md:justify-end">
+              <Link
+                href="/candidates"
+                className={governanceSecondaryButtonClass}
+              >
+                Candidates
+              </Link>
+              <Link
+                href="/create-proposal"
+                className={governanceCreateButtonClass}
+              >
+                Create proposal
+              </Link>
+            </div>
           </div>
 
           <div className="flex flex-col gap-5">
@@ -135,7 +151,7 @@ export default function ProposalsPage({
                 Unable to load proposals.
               </div>
             ) : proposals && proposals.length > 0 ? (
-              proposals.map((proposal) => (
+              proposals.filter((proposal) => !proposal.replacedBy).map((proposal) => (
                 <ProposalRow
                   key={proposal.proposalId}
                   proposal={proposal}
@@ -163,7 +179,7 @@ const ProposalRow = ({
   return (
     <Link
       href={getYellowProposalPath(proposal)}
-      className="proposal-hover-row grid min-h-[96px] grid-cols-[34px_1fr] items-start gap-4 rounded-2xl border border-skin-stroke bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:bg-white hover:shadow-[0px_6px_0px_0px_rgb(var(--color-shadow-neutral))] md:grid-cols-[44px_1fr_auto] md:items-center"
+      className={governanceCardClass}
     >
       <div className="font-heading text-xl text-skin-base">
         {proposal.proposalNumber}

@@ -70,8 +70,9 @@ test("resolves numbered proposal routes and keeps legacy hash routes working", (
 test("loads proposalNumber from the subgraph and uses it in proposal pages", () => {
   assert.match(
     governorSource,
-    /proposals\(first: 100, orderBy: proposalNumber,[\s\S]*proposalId\s+proposalNumber/
+    /proposals\(first: 100, orderBy: proposalNumber,[^\n]*\n\s+\.\.\.YellowProposal/
   );
+  assert.match(governorSource, /fragment YellowProposal on Proposal \{\s+proposalId\s+proposalNumber/);
   assert.match(proposalListSource, /href=\{getYellowProposalPath\(proposal\)\}/);
   assert.match(
     proposalDetailSource,
@@ -81,4 +82,17 @@ test("loads proposalNumber from the subgraph and uses it in proposal pages", () 
     proposalDetailSource,
     /router\.replace\(`\/proposals\/\$\{proposal\.proposalNumber\}`/
   );
+});
+
+test("numbered URLs choose the current revision and hash URLs keep each prior version", () => {
+  const original = { ...proposals[0], updateCount: 0, replacedBy: "0xaaa" };
+  const first = { ...proposals[0], proposalId: "0xaaa", updateCount: 1, replacedBy: "0xbbb" };
+  const latest = { ...proposals[0], proposalId: "0xbbb", updateCount: 2 };
+  const numberedProposals = [first, original, latest, proposals[1]];
+
+  assert.equal(proposalRouting.findProposalByRouteParam(numberedProposals, "29"), latest);
+  assert.equal(proposalRouting.findProposalByRouteParam(numberedProposals, "0xABC"), original);
+  assert.equal(proposalRouting.findProposalByRouteParam(numberedProposals, "0xAAA"), first);
+  assert.equal(proposalRouting.findProposalByRouteParam([first, original], "29"), undefined);
+  assert.equal(proposalRouting.getYellowProposalRevisionPath(first.proposalId), "/proposals/0xaaa");
 });

@@ -1,6 +1,6 @@
 # API access inventory
 
-88 Next.js endpoint files, plus the standalone metagov HTTP server. Public denotes data intentionally available through the website or Mini App; public content can be collected by direct requests.
+91 Next.js endpoint files, plus the standalone metagov HTTP server. Public denotes data intentionally available through the website or Mini App; public content can be collected by direct requests.
 
 | Route | Access policy | Source |
 |---|---|---|
@@ -36,6 +36,8 @@
 | `/api/auction/[address]` | Intentionally public presentation / onchain data; no privileged record listing | `pages/api/auction/[address]/index.ts` |
 | `/api/auction/[address]/previous/[tokenId]` | Intentionally public presentation / onchain data; no privileged record listing | `pages/api/auction/[address]/previous/[tokenId].ts` |
 | `/api/auth/nonce` | Public challenge issuance; bounded input and process-local rate limit | `pages/api/auth/nonce.ts` |
+| `/api/candidates` | Public GET for paginated Yellow Collective candidate summaries | `pages/api/candidates/index.ts` |
+| `/api/candidates/[id]` | Public GET for a Yellow Collective candidate, indexed attestations, and exact revision existence | `pages/api/candidates/[id].ts` |
 | `/api/coins` | Signed wallet action; server-derived identity and resource authorization | `pages/api/coins/index.ts` |
 | `/api/community/submit` | Intentionally public moderated intake; validation and process-local rate limit; echoes only submitted project | `pages/api/community/submit.ts` |
 | `/api/dashboard` | Intentionally public presentation / onchain data; no privileged record listing | `pages/api/dashboard.ts` |
@@ -45,6 +47,7 @@
 | `/api/ens/names` | Intentionally public presentation / onchain data; no privileged record listing | `pages/api/ens/names.ts` |
 | `/api/gallery/settings` | Intentionally public presentation / onchain data; no privileged record listing | `pages/api/gallery/settings.ts` |
 | `/api/governor/[address]/current-threshold` | Intentionally public presentation / onchain data; no privileged record listing | `pages/api/governor/[address]/current-threshold.ts` |
+| `/api/governor/[address]/proposals/[proposalId]` | Public GET for an indexed proposal revision by Governor address and proposal hash | `pages/api/governor/[address]/proposals/[proposalId].ts` |
 | `/api/governor/[address]/proposals/[proposalId]/votes` | Intentionally public presentation / onchain data; no privileged record listing | `pages/api/governor/[address]/proposals/[proposalId]/votes.ts` |
 | `/api/governor/[address]/proposals` | Intentionally public presentation / onchain data; no privileged record listing | `pages/api/governor/[address]/proposals.ts` |
 | `/api/manager/addresses/[address]` | Intentionally public presentation / onchain data; no privileged record listing | `pages/api/manager/addresses/[address].ts` |

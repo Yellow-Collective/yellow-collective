@@ -3,6 +3,7 @@ import DefaultProvider from "@/utils/DefaultProvider";
 import { BigNumber } from "@/utils/ethers-compat";
 import { GraphQLClient, gql } from "graphql-request";
 import { SUBGRAPH_ENDPOINT } from "constants/urls";
+import { getIndexedProposalState } from "@/utils/proposal-lifecycle";
 
 const { governor } = BuilderSDK.connect({ signerOrProvider: DefaultProvider });
 
@@ -16,19 +17,30 @@ export type Proposal = {
   values: string[];
   calldatas: `0x${string}`[];
   description: string;
+  rawDescription?: string;
   descriptionHash: `0x${string}`;
   proposal: ProposalDetails;
   state: number;
+  updatePeriodEnd?: number;
+  replacedBy?: `0x${string}`;
+  replaces?: `0x${string}`;
+  updateMessage?: string;
+  updateCount?: number;
+  isSigned?: boolean;
+  signers?: `0x${string}`[];
+  candidateId?: `0x${string}`;
+  expiresAt?: number;
 };
 
 type SubgraphProposal = {
   proposalId: `0x${string}`;
-  proposalNumber: string;
+  proposalNumber: number;
   targets: `0x${string}`[];
   values: string[] | string;
-  calldatas: `0x${string}`[] | `0x${string}`;
+  calldatas: `0x${string}`[] | string | null;
   title?: string | null;
   description?: string | null;
+  metadata?: string | null;
   descriptionHash: `0x${string}`;
   proposer: `0x${string}`;
   timeCreated: string;
@@ -43,36 +55,73 @@ type SubgraphProposal = {
   executed: boolean;
   canceled: boolean;
   vetoed: boolean;
+  expiresAt?: string | null;
+  updatePeriodEnd?: string | null;
+  replacedBy?: { proposalId: `0x${string}` } | null;
+  replaces?: { proposalId: `0x${string}` } | null;
+  updateMessage?: string | null;
+  updateCount?: number;
+  isSigned?: boolean;
+  signers?: { signer: `0x${string}` }[];
+  candidateVersion?: { candidateId: `0x${string}` } | null;
 };
+
+const proposalFields = gql`
+  fragment YellowProposal on Proposal {
+    proposalId
+    proposalNumber
+    targets
+    values
+    calldatas
+    title
+    description
+    metadata
+    descriptionHash
+    proposer
+    timeCreated
+    voteStart
+    voteEnd
+    proposalThreshold
+    quorumVotes
+    forVotes
+    againstVotes
+    abstainVotes
+    queued
+    executed
+    canceled
+    vetoed
+    expiresAt
+    updatePeriodEnd
+    replacedBy { proposalId }
+    replaces { proposalId }
+    updateMessage
+    updateCount
+    isSigned
+    signers(first: 16) { signer }
+    candidateVersion { candidateId }
+  }
+`;
 
 const proposalsQuery = gql`
   query governorProposals($governorAddress: String!) {
     daos(first: 1, where: { governorAddress: $governorAddress }) {
       proposals(first: 100, orderBy: proposalNumber, orderDirection: desc) {
-        proposalId
-        proposalNumber
-        targets
-        values
-        calldatas
-        title
-        description
-        descriptionHash
-        proposer
-        timeCreated
-        voteStart
-        voteEnd
-        proposalThreshold
-        quorumVotes
-        forVotes
-        againstVotes
-        abstainVotes
-        queued
-        executed
-        canceled
-        vetoed
+        ...YellowProposal
       }
     }
   }
+  ${proposalFields}
+`;
+
+const proposalRevisionQuery = gql`
+  query governorProposalRevision($governorAddress: String!, $proposalId: Bytes!) {
+    daos(first: 1, where: { governorAddress: $governorAddress }) {
+      proposals(first: 1, where: { proposalId: $proposalId }) {
+        ...YellowProposal
+      }
+    }
+  }
+  ${proposalFields}
 `;
 
 export type ProposalDetails = {
@@ -164,6 +213,16 @@ const toArray = <T>(value: T[] | T | null | undefined): T[] => {
 };
 
 const normalizeProposalDescription = (proposal: SubgraphProposal) => {
+  if (proposal.metadata) {
+    try {
+      const fields = JSON.parse(proposal.metadata);
+      if (typeof fields?.title === "string" && typeof fields?.description === "string") {
+        return proposal.metadata;
+      }
+    } catch {
+      // Older proposals use a plain or delimiter-based stored description.
+    }
+  }
   if (proposal.title) {
     try {
       JSON.parse(proposal.title);
@@ -178,20 +237,55 @@ const normalizeProposalDescription = (proposal: SubgraphProposal) => {
   return proposal.description || "";
 };
 
-const getSubgraphProposalState = (proposal: SubgraphProposal) => {
-  const now = Date.now() / 1000;
-  const forVotes = Number(proposal.forVotes || 0);
-  const againstVotes = Number(proposal.againstVotes || 0);
-  const quorumVotes = Number(proposal.quorumVotes || 0);
+const toProposal = (item: SubgraphProposal): Proposal => {
+  const proposal = {
+    proposer: item.proposer,
+    timeCreated: Number(item.timeCreated || 0),
+    againstVotes: Number(item.againstVotes || 0),
+    forVotes: Number(item.forVotes || 0),
+    abstainVotes: Number(item.abstainVotes || 0),
+    voteStart: Number(item.voteStart || 0),
+    voteEnd: Number(item.voteEnd || 0),
+    proposalThreshold: Number(item.proposalThreshold || 0),
+    quorumVotes: Number(item.quorumVotes || 0),
+    executed: item.executed,
+    canceled: item.canceled,
+    vetoed: item.vetoed,
+  };
+  const updatePeriodEnd = Number(item.updatePeriodEnd || 0);
+  const expiresAt = Number(item.expiresAt || 0);
+  const replacedBy = item.replacedBy?.proposalId;
 
-  if (proposal.vetoed) return 8;
-  if (proposal.canceled) return 2;
-  if (proposal.executed) return 7;
-  if (proposal.queued) return 5;
-  if (now < Number(proposal.voteStart || 0)) return 0;
-  if (now <= Number(proposal.voteEnd || 0)) return 1;
-  if (forVotes > againstVotes && forVotes >= quorumVotes) return 4;
-  return 3;
+  return {
+    proposalId: item.proposalId,
+    proposalNumber: Number(item.proposalNumber),
+    targets: item.targets,
+    values: toArray(item.values),
+    calldatas: (typeof item.calldatas === "string"
+      ? item.calldatas.split(":")
+      : toArray(item.calldatas)) as `0x${string}`[],
+    description: normalizeProposalDescription(item),
+    rawDescription: item.metadata ?? undefined,
+    descriptionHash: item.descriptionHash,
+    proposal,
+    updatePeriodEnd,
+    replacedBy,
+    replaces: item.replaces?.proposalId,
+    updateMessage: item.updateMessage ?? undefined,
+    updateCount: item.updateCount,
+    isSigned: item.isSigned,
+    signers: item.signers?.map(({ signer }) => signer),
+    candidateId: item.candidateVersion?.candidateId,
+    expiresAt,
+    state: getIndexedProposalState({
+      ...proposal,
+      now: Math.floor(Date.now() / 1000),
+      replaced: Boolean(replacedBy),
+      queued: item.queued,
+      expiresAt,
+      updatePeriodEnd,
+    }),
+  };
 };
 
 const getPreviewProposal = (proposalNumber: number): Proposal => {
@@ -235,34 +329,7 @@ export const getProposals = async ({ address }: { address: `0x${string}` }) => {
     daos: { proposals: SubgraphProposal[] }[];
   }>(proposalsQuery, { governorAddress: address.toLowerCase() });
 
-  const proposals = (response.daos[0]?.proposals || []).map((item) => {
-    const proposal = {
-      proposer: item.proposer,
-      timeCreated: Number(item.timeCreated || 0),
-      againstVotes: Number(item.againstVotes || 0),
-      forVotes: Number(item.forVotes || 0),
-      abstainVotes: Number(item.abstainVotes || 0),
-      voteStart: Number(item.voteStart || 0),
-      voteEnd: Number(item.voteEnd || 0),
-      proposalThreshold: Number(item.proposalThreshold || 0),
-      quorumVotes: Number(item.quorumVotes || 0),
-      executed: item.executed,
-      canceled: item.canceled,
-      vetoed: item.vetoed,
-    };
-
-    return {
-      proposalId: item.proposalId,
-      proposalNumber: Number(item.proposalNumber),
-      targets: item.targets,
-      values: toArray(item.values),
-      calldatas: toArray(item.calldatas),
-      description: normalizeProposalDescription(item),
-      descriptionHash: item.descriptionHash,
-      proposal,
-      state: getSubgraphProposalState(item),
-    } as Proposal;
-  });
+  const proposals = (response.daos[0]?.proposals || []).map(toProposal);
 
   if (process.env.VERCEL_ENV !== "production") {
     const nextProposalNumber = (proposals[0]?.proposalNumber || 0) + 1;
@@ -270,4 +337,19 @@ export const getProposals = async ({ address }: { address: `0x${string}` }) => {
   }
 
   return proposals;
+};
+
+export const getProposalRevision = async (
+  address: string,
+  proposalId: string
+) => {
+  const client = new GraphQLClient(SUBGRAPH_ENDPOINT);
+  const response = await client.request<{
+    daos: { proposals: SubgraphProposal[] }[];
+  }>(proposalRevisionQuery, {
+    governorAddress: address.toLowerCase(),
+    proposalId: proposalId.toLowerCase(),
+  });
+  const proposal = response.daos[0]?.proposals[0];
+  return proposal ? toProposal(proposal) : null;
 };

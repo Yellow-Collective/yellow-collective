@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
 
 const source = readFileSync(
   new URL("../pages/create-proposal.tsx", import.meta.url),
@@ -18,6 +20,24 @@ const nounsProposalPageSource = readFileSync(
   new URL("../pages/proposals/nouns/[proposalNumber].tsx", import.meta.url),
   "utf8"
 );
+
+test("revisions keep Builder action summaries only while the underlying actions stay the same", () => {
+  const metadataReader = source.match(/const readMetadata = [\s\S]*?\n\};/)?.[0];
+  assert.ok(metadataReader);
+  const { outputText } = ts.transpileModule(metadataReader, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  });
+  const readMetadata = vm.runInNewContext(outputText + "\nreadMetadata;", {});
+  const metadata = JSON.stringify({
+    version: 1,
+    discussionUrl: "https://example.com/discussion",
+    transactionBundles: [{ callCount: 1, summary: "Send funds" }],
+  });
+  assert.equal(JSON.stringify(readMetadata(metadata, false)), metadata);
+  assert.equal(readMetadata(metadata, true).transactionBundles, undefined);
+  assert.equal(readMetadata(metadata, true).discussionUrl, "https://example.com/discussion");
+  assert.match(source, /readMetadata\(originalMetadata, actionsChanged\)/);
+});
 
 test("create proposal separates transaction validity from custom calldata confirmation", () => {
   assert.match(

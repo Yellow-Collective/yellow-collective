@@ -3,18 +3,28 @@ import Layout from "@/components/Layout";
 import ProposalTransactions from "@/components/ProposalTransactions";
 import { useCurrentThreshold } from "@/hooks/fetch/useCurrentThreshold";
 import { useUserVotes } from "@/hooks/fetch/useUserVotes";
-import { useDebounce } from "@/hooks/useDebounce";
 import { useIsMounted } from "@/hooks/useIsMounted";
+import { useProposalEditStatus } from "@/hooks/fetch/useProposalEditStatus";
+import { useProposalRevision } from "@/hooks/fetch/useProposalRevision";
+import { useProposalCandidate, wasCandidateRevisionPublished } from "@/hooks/fetch/useProposalCandidate";
+import type { ProposalCandidate } from "@/services/nouns-builder/candidates";
 import { getProposalDescription } from "@/utils/getProposalDescription";
 import { getProposalName } from "@/utils/getProposalName";
 import { normalizeEnsNameInput } from "@/utils/ens";
+import {
+  buildCandidateAttestation,
+  candidateEasAbi,
+  CANDIDATE_EAS_ADDRESS,
+  createCandidateSalt,
+  hashCandidateProposal,
+} from "@/utils/governance-candidates";
+import { getProposalEditAvailability } from "@/utils/proposal-lifecycle";
+import { getYellowProposalRevisionPath } from "@/utils/proposal-routing";
+import type { Proposal } from "@/services/nouns-builder/governor";
+import { governorV3Abi } from "abis/governor-v3";
 import { GovernorABI } from "@buildersdk/sdk";
 import { Listbox } from "@headlessui/react";
-import {
-  ArrowLeftIcon,
-  CheckCircleIcon,
-  ChevronUpDownIcon,
-} from "@heroicons/react/20/solid";
+import { ChevronUpDownIcon } from "@heroicons/react/20/solid";
 import { ethers, parseEther } from "@/utils/ethers-compat";
 import {
   Field,
@@ -24,19 +34,24 @@ import {
   useField,
   useFormikContext,
 } from "formik";
-import { TOKEN_CONTRACT } from "constants/addresses";
+import { TOKEN_CONTRACT, TOKEN_NETWORK } from "constants/addresses";
+import { ETHERSCAN_BASEURL } from "constants/urls";
+import { YELLOW_COLLECTIVE_CONTRACTS } from "data/contracts";
 import { useDAOAddresses } from "@/hooks/fetch";
 import type { GetServerSideProps } from "next";
 import Head from "next/head";
-import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
-  useContractWrite,
-  usePrepareContractWrite,
+  useAccount,
+  useContractRead,
+  useNetwork,
+  useProvider,
+  useSigner,
   useWaitForTransaction,
 } from "wagmi";
+import { decodeEventLog, encodeFunctionData, formatEther, zeroHash, type Address, type Hex } from "viem";
 import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
@@ -91,7 +106,44 @@ interface Values {
   title: string;
   summary: string;
   transactions: Transaction[];
+  updateMessage?: string;
 }
+
+type ComposerMode =
+  | { kind: "proposal" }
+  | { kind: "proposal-update"; proposal: Proposal }
+  | { kind: "candidate" }
+  | { kind: "candidate-update"; candidate: ProposalCandidate };
+
+const isRevisionId = (value: unknown): value is Hex =>
+  typeof value === "string" && /^0x[a-f\d]{64}$/i.test(value);
+
+const getEditValues = (
+  title: string,
+  summary: string,
+  actions: { targets: Address[]; values: string[]; calldatas: Hex[] }
+): Values | undefined => {
+  const { targets, values, calldatas } = actions;
+  if (targets.length !== values.length || targets.length !== calldatas.length)
+    return undefined;
+  try {
+    return {
+      title,
+      summary,
+      updateMessage: "",
+      transactions: targets.length
+        ? targets.map((target, index) => ({
+            ...getEmptyTransaction("custom-transaction"),
+            address: target,
+            valueInETH: formatEther(BigInt(values[index])),
+            calldata: calldatas[index],
+          }))
+        : [getEmptyTransaction("custom-transaction")],
+    };
+  } catch {
+    return undefined;
+  }
+};
 
 const erc20Interface = new ethers.utils.Interface([
   "function transfer(address to,uint256 amount)",
@@ -475,45 +527,113 @@ export default function CreateProposalPage() {
   const { data: addresses } = useDAOAddresses({
     tokenContract: TOKEN_CONTRACT,
   });
-  const initialValues = useMemo(
+  const directValues = useMemo(
     () => getInitialProposalValues(router.query.template),
     [router.query.template]
   );
+  const { edit, candidate } = router.query;
+  const editId = isRevisionId(edit) ? edit : undefined;
+  const candidateId = isRevisionId(candidate) ? candidate : undefined;
+  const formalRevision = useProposalRevision(addresses?.governor, editId);
+  const candidateRevision = useProposalCandidate(candidateId);
+  const draft = candidateRevision.data;
+  const proposal = formalRevision.data;
+  const isCandidateMode = candidate === "1" || Boolean(candidateId);
+  const mode: ComposerMode = proposal
+    ? { kind: "proposal-update", proposal }
+    : draft
+      ? { kind: "candidate-update", candidate: draft }
+      : { kind: isCandidateMode ? "candidate" : "proposal" };
+  const initialValues = proposal
+    ? getEditValues(getProposalName(proposal.description), getProposalDescription(proposal.description), proposal)
+    : draft
+      ? getEditValues(draft.current.title ?? "", draft.current.description ?? "", draft.current)
+      : directValues;
+  const isInvalidRoute =
+    (edit !== undefined && !editId) ||
+    (candidate !== undefined && !isCandidateMode) ||
+    (edit !== undefined && candidate !== undefined);
+  const modeTitle = editId ? "Edit proposal" : candidateId ? "Edit candidate" : isCandidateMode ? "Create candidate" : "Create proposal";
+  const backHref = editId ? getYellowProposalRevisionPath(editId) : candidateId ? `/candidates/${candidateId}` : isCandidateMode ? "/candidates" : "/proposals";
+  const revisionError = formalRevision.error || candidateRevision.error ||
+    formalRevision.data === null || candidateRevision.data === null;
+  const isLoading = !router.isReady || Boolean((editId && !proposal) || (candidateId && !draft));
+  const unavailable = isInvalidRoute || revisionError || !initialValues ||
+    (isCandidateMode && (
+      TOKEN_NETWORK !== "8453" ||
+      TOKEN_CONTRACT.toLowerCase() !== YELLOW_COLLECTIVE_CONTRACTS.nft.address
+    ));
 
   return (
     <Layout>
       <Head>
-        <title>Create Proposal | Yellow Collective</title>
+        <title>{`${modeTitle} | Yellow Collective`}</title>
       </Head>
 
       <div className="mx-auto flex w-full max-w-[980px] flex-col gap-8 pb-12">
         <div className="flex items-center gap-4">
           <Link
-            href="/proposals"
+            href={backHref}
             className="yc-dark-yellow-button flex h-10 min-h-[2.5rem] w-10 min-w-[2.5rem] flex-none items-center justify-center rounded-full border border-skin-stroke bg-white transition hover:bg-[#fff7bf]"
-            aria-label="Back to proposals"
+            aria-label={isCandidateMode ? "Back to candidates" : "Back to proposals"}
           >
-            <ArrowLeftIcon className="h-5" />
+            <span aria-hidden="true">←</span>
           </Link>
 
           <div>
             <h1 className="font-heading text-[34px] leading-none text-skin-base md:text-[44px]">
-              Create proposal
+              {modeTitle}
             </h1>
             <p className="mt-3 max-w-[620px] text-base leading-snug text-secondary md:text-lg">
-              Build the same core proposal types used by Nouns Builder, then
-              submit them onchain for Yellow Collective governance.
+              {isCandidateMode
+                ? "Publish a draft for feedback and sponsorship. Candidates do not require a minimum number of votes."
+                : editId
+                  ? "Review your changes before replacing this revision. The original voting schedule stays fixed."
+                  : "Prepare and submit an onchain proposal for Yellow Collective governance."}
             </p>
           </div>
         </div>
 
-        <Formik
-          enableReinitialize
-          initialValues={initialValues}
-          onSubmit={() => {}}
-        >
-          {({ values, setFieldValue }) => (
+        {unavailable ? (
+          <p role="alert">This governance draft could not be opened.</p>
+        ) : isLoading ? (
+          <p role="status">Loading draft…</p>
+        ) : (
+          <ProposalComposer
+            key={editId ?? candidateId ?? mode.kind}
+            initialValues={initialValues}
+            initialMode={mode}
+            treasuryAddress={addresses?.treasury}
+            refreshCandidate={candidateRevision.mutate}
+          />
+        )}
+      </div>
+    </Layout>
+  );
+}
+
+function ProposalComposer({
+  initialValues,
+  initialMode,
+  treasuryAddress,
+  refreshCandidate,
+}: {
+  initialValues: Values;
+  initialMode: ComposerMode;
+  treasuryAddress?: Address;
+  refreshCandidate: () => Promise<ProposalCandidate | null | undefined>;
+}) {
+  const [mode] = useState(initialMode);
+  return (
+    <Formik
+      enableReinitialize={mode.kind === "proposal"}
+      initialValues={initialValues}
+      onSubmit={() => {}}
+    >
+          {({ values, setFieldValue, isSubmitting }) => (
             <Form className="flex flex-col gap-6">
+              <fieldset disabled={isSubmitting} className="contents">
+              <legend className="sr-only">Draft content and actions</legend>
               <section className="yc-dark-yellow-form-surface rounded-2xl border border-skin-stroke bg-white p-5 shadow-sm md:p-6">
                 <div className="mb-5">
                   <h2 className="font-heading text-2xl leading-none text-skin-base">
@@ -525,19 +645,36 @@ export default function CreateProposalPage() {
                   </p>
                 </div>
 
-                <label className="font-heading text-base text-skin-base">
+                <label htmlFor="proposal-title" className="font-heading text-base text-skin-base">
                   Title
                 </label>
                 <Field
                   name="title"
+                  id="proposal-title"
+                  required
                   placeholder="Paint Farcon Yellow"
                   className="mt-2 w-full rounded-xl border border-skin-stroke bg-skin-muted px-4 py-3 text-base text-skin-base placeholder:text-secondary focus:outline-none focus:ring-2 focus:ring-skin-highlighted"
                 />
 
-                <label className="mt-5 block font-heading text-base text-skin-base">
+                <label htmlFor="proposal-description" className="mt-5 block font-heading text-base text-skin-base">
                   Description
                 </label>
                 <HTMLTextEditor />
+                {mode.kind === "proposal-update" && (
+                  <>
+                    <label htmlFor="update-message" className="mt-5 block font-heading text-base text-skin-base">
+                      Reason for the update
+                    </label>
+                    <Field
+                      as="textarea"
+                      id="update-message"
+                      name="updateMessage"
+                      rows={3}
+                      required
+                      className="mt-2 w-full rounded-xl border border-skin-stroke bg-skin-muted px-4 py-3 text-skin-base"
+                    />
+                  </>
+                )}
               </section>
 
               <section className="yc-dark-yellow-form-surface rounded-2xl border border-skin-stroke bg-white p-5 shadow-sm md:p-6">
@@ -588,11 +725,11 @@ export default function CreateProposalPage() {
                           <TransactionFields
                             transaction={transaction}
                             index={index}
-                            treasuryAddress={addresses?.treasury}
+                            treasuryAddress={treasuryAddress}
                           />
                           <TransactionReadinessMessage
                             transaction={transaction}
-                            treasuryAddress={addresses?.treasury}
+                            treasuryAddress={treasuryAddress}
                           />
                         </div>
                       ))}
@@ -612,6 +749,7 @@ export default function CreateProposalPage() {
                   )}
                 </FieldArray>
               </section>
+              </fieldset>
 
               <section className="yc-dark-yellow-form-surface rounded-2xl border border-skin-stroke bg-white p-5 shadow-sm md:p-6">
                 <div className="mb-5">
@@ -619,18 +757,16 @@ export default function CreateProposalPage() {
                     Review and submit
                   </h2>
                   <p className="mt-2 text-sm text-secondary md:text-base">
-                    Proposal submissions are onchain transactions. Verify every
+                    This submission is an onchain transaction. Verify every
                     target, value, and calldata before submitting.
                   </p>
                 </div>
 
-                <SubmitButton />
+                <SubmitButton mode={mode} refreshCandidate={refreshCandidate} />
               </section>
             </Form>
           )}
-        </Formik>
-      </div>
-    </Layout>
+    </Formik>
   );
 }
 
@@ -1009,13 +1145,81 @@ const TransactionReadinessMessage = ({
   );
 };
 
-const SubmitButton = () => {
-  const { values: formValues } = useFormikContext<Values>();
+const readMetadata = (metadata: string | null | undefined, actionsChanged: boolean): Record<string, unknown> => {
+  if (!metadata) return {};
+  try {
+    const parsed: unknown = JSON.parse(metadata);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const fields = parsed as Record<string, unknown>;
+      if (actionsChanged) delete fields.transactionBundles;
+      return fields;
+    }
+  } catch {
+    // Legacy proposals may store a non-JSON description.
+  }
+  return {};
+};
+
+const composerErrorMessage = (error: unknown) => {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  if (code === 4001 || code === "4001" || code === "ACTION_REJECTED") return "You declined the wallet request.";
+  if (error instanceof Error && code === undefined) return error.message;
+  return "The transaction could not be submitted. Check your wallet and try again.";
+};
+
+const SubmitButton = ({
+  mode,
+  refreshCandidate,
+}: {
+  mode: ComposerMode;
+  refreshCandidate: () => Promise<ProposalCandidate | null | undefined>;
+}) => {
+  const { values: formValues, dirty, setSubmitting } = useFormikContext<Values>();
   const { transactions, title, summary } = formValues || {};
+  const updateMessage = formValues.updateMessage?.trim() || "";
   const ensInputs = useMemo(() => getEnsInputs(transactions), [transactions]);
   const { isResolving, resolvedAddresses } = useResolvedEnsAddresses(ensInputs);
   const { data: addresses } = useDAOAddresses({
     tokenContract: TOKEN_CONTRACT,
+  });
+  const chainId = Number(TOKEN_NETWORK);
+  const { address } = useAccount();
+  const { chain } = useNetwork();
+  const { data: signer } = useSigner({ chainId });
+  const provider = useProvider({ chainId });
+  const walletContext = useRef({ address, chainId: chain?.id });
+  const busy = useRef(false);
+  const mounted = useRef(false);
+  const candidateSalt = useRef<Hex>();
+  const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
+  const [submissionError, setSubmissionError] = useState("");
+  const [submission, setSubmission] = useState<{
+    hash: Hex;
+    candidateId?: Hex;
+    candidateProposalHash?: Hex;
+  }>();
+  const receipt = useWaitForTransaction({
+    chainId,
+    hash: submission?.hash,
+    timeout: 120_000,
+  });
+  useEffect(() => {
+    walletContext.current = { address, chainId: chain?.id };
+  }, [address, chain?.id]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const isCandidate = mode.kind === "candidate" || mode.kind === "candidate-update";
+  const editedProposal = mode.kind === "proposal-update" ? mode.proposal : undefined;
+  const editedCandidate = mode.kind === "candidate-update" ? mode.candidate : undefined;
+  const live = useProposalEditStatus(addresses?.governor, editedProposal?.proposalId);
+  const { data: updatablePeriod } = useContractRead({
+    abi: governorV3Abi,
+    address: addresses?.governor,
+    chainId,
+    functionName: "proposalUpdatablePeriod",
+    enabled: Boolean(addresses?.governor && mode.kind === "proposal"),
   });
   const { data: userVotes } = useUserVotes();
   const { data: currentThreshold } = useCurrentThreshold({
@@ -1041,50 +1245,225 @@ const SubmitButton = () => {
   );
 
   const targets = validTransactions.map((transaction) => transaction.target);
-  const values = validTransactions.map((transaction) =>
-    ethers.BigNumber.from(transaction.value.toString())
-  );
+  const values = validTransactions.map((transaction) => transaction.value);
   const callDatas = validTransactions.map(
     (transaction) => transaction.calldata
   );
-  const description = JSON.stringify({
+  const originalMetadata = editedProposal?.rawDescription ?? editedCandidate?.current.metadata;
+  const original = editedProposal ?? editedCandidate?.current;
+  const actionsChanged = Boolean(original && (
+    original.targets.length !== targets.length ||
+    original.targets.some((target, index) =>
+      target.toLowerCase() !== targets[index]?.toLowerCase() ||
+      original.values[index] !== values[index]?.toString() ||
+      original.calldatas[index]?.toLowerCase() !== callDatas[index]?.toLowerCase())
+  ));
+  const metadata = {
     version: 1,
+    ...readMetadata(originalMetadata, actionsChanged),
     title: title.trim(),
     description: summary,
-  });
+  };
+  const description = JSON.stringify(metadata);
+  const unchanged = original && !(
+    title.trim() !== (editedProposal ? getProposalName(editedProposal.description) : editedCandidate?.current.title ?? "") ||
+    summary !== (editedProposal ? getProposalDescription(editedProposal.description) : editedCandidate?.current.description ?? "") ||
+    actionsChanged
+  );
+  const owner = editedProposal?.proposal.proposer ?? editedCandidate?.proposer;
+  const isOwner = !owner || address?.toLowerCase() === owner.toLowerCase();
+  const editAvailability = editedProposal
+    ? getProposalEditAvailability({
+        ...live,
+        proposer: editedProposal.proposal.proposer,
+        account: address,
+      })
+    : undefined;
+  const hasBalance = isCandidate || (
+    typeof currentThreshold === "number" &&
+    typeof userVotes === "number" &&
+    userVotes > currentThreshold
+  );
+  const getWalletIssue = () => {
+    if (!address) return "";
+    if (chain?.id !== chainId) return "Switch your wallet to the configured network.";
+    if (!isOwner) return "Connect the wallet that created this draft.";
+    if (editAvailability === "checking") {
+      return live.editError ? "Unable to verify the proposal edit window." : "Checking the proposal edit window…";
+    }
+    if (editAvailability === "closed") return "The proposal edit window is closed.";
+    if (editAvailability === "sponsored") return "Sponsored proposal updates are unavailable.";
+    if (editedCandidate && (editedCandidate.proposal || editedCandidate.current.revoked)) {
+      return "This candidate can no longer be edited.";
+    }
+    return "";
+  };
+  const issue = getWalletIssue();
+  const isSuccess = receipt.data?.status === 1;
+  const isReverted = receipt.data?.status === 0;
+  const isPending = Boolean(submission && !receipt.data);
 
-  const args = [targets, values, callDatas, description] as const;
-  const debouncedArgs = useDebounce(args);
-  const shouldPrepare =
-    hasValidContent &&
-    hasValidTransactions &&
-    hasConfirmedCustomTransactions &&
-    !isResolving;
+  useEffect(() => {
+    if (isReverted) {
+      busy.current = false;
+      setSubmitting(false);
+    }
+  }, [isReverted, setSubmitting]);
 
-  const { config } = usePrepareContractWrite({
-    address: addresses?.governor,
-    abi: GovernorABI,
-    functionName: "propose",
-    args: debouncedArgs,
-    enabled: shouldPrepare,
-  });
-  const { data, write } = useContractWrite(config);
-  const { isLoading, isSuccess } = useWaitForTransaction({
-    hash: data?.hash,
-  });
+  const submit = async () => {
+    if (
+      busy.current || isPending || isSuccess || !signer || !address || !addresses?.governor ||
+      issue || !hasBalance || !hasValidContent || !hasValidTransactions ||
+      !hasConfirmedCustomTransactions || isResolving || unchanged ||
+      (original && !dirty) || (editedProposal && !updateMessage)
+    ) {
+      return;
+    }
+
+    busy.current = true;
+    setSubmissionError("");
+    setSubmission(undefined);
+    setIsSubmittingRequest(true);
+    setSubmitting(true);
+
+    try {
+      if (editedCandidate) {
+        const latest = await refreshCandidate();
+        if (
+          !latest || latest.proposal || latest.current.revoked ||
+          latest.current.proposalHash.toLowerCase() !== editedCandidate.current.proposalHash.toLowerCase()
+        ) {
+          throw new Error("This candidate has changed. Reopen the latest candidate before editing.");
+        }
+      }
+
+      let to: Address = addresses.governor;
+      let data: Hex;
+      let candidateId: Hex | undefined;
+      let candidateProposalHash: Hex | undefined;
+      if (isCandidate) {
+        const salt = editedCandidate?.salt ?? candidateSalt.current ?? createCandidateSalt();
+        candidateSalt.current = salt;
+        const candidateCalls = {
+          targets,
+          values,
+          calldatas: callDatas,
+          description: JSON.stringify({ ...metadata, candidate: { salt, proposer: address } }),
+        };
+        candidateProposalHash = hashCandidateProposal(address, candidateCalls);
+        if (editedCandidate && await wasCandidateRevisionPublished(editedCandidate.id, candidateProposalHash)) {
+          throw new Error("This candidate content was published before. Change the draft before submitting it.");
+        }
+        const attestation = buildCandidateAttestation({
+          ...candidateCalls,
+          token: TOKEN_CONTRACT as Address,
+          proposer: address,
+          salt,
+        });
+        if (editedCandidate && attestation.candidateId.toLowerCase() !== editedCandidate.id.toLowerCase()) {
+          throw new Error("The candidate identity could not be verified.");
+        }
+        candidateId = attestation.candidateId;
+        to = CANDIDATE_EAS_ADDRESS;
+        data = encodeFunctionData({ abi: candidateEasAbi, functionName: "attest", args: [attestation.request] });
+      } else if (editedProposal) {
+        const expectedOriginalId = editedProposal.rawDescription && hashCandidateProposal(editedProposal.proposal.proposer, {
+          targets: editedProposal.targets,
+          values: editedProposal.values.map((value) => BigInt(value)),
+          calldatas: editedProposal.calldatas,
+          description: editedProposal.rawDescription,
+        });
+        if (expectedOriginalId?.toLowerCase() !== editedProposal.proposalId.toLowerCase()) {
+          throw new Error("The original proposal could not be verified. Reopen it and try again.");
+        }
+        data = encodeFunctionData({
+          abi: governorV3Abi,
+          functionName: "updateProposal",
+          args: [editedProposal.proposalId, targets, values, callDatas, description, updateMessage],
+        });
+      } else {
+        data = encodeFunctionData({
+          abi: governorV3Abi,
+          functionName: "propose",
+          args: [targets, values, callDatas, description],
+        });
+      }
+
+      const reviewedTransaction = { to, data, from: address, value: 0 };
+      try {
+        const simulatedId = await provider.call(reviewedTransaction);
+        if (!isRevisionId(simulatedId) || simulatedId === zeroHash) throw new Error();
+      } catch {
+        throw new Error(isCandidate
+          ? "The candidate transaction could not be verified on Base. Check the draft and try again."
+          : "The Governor rejected the current draft. Check your votes and proposal status, then try again.");
+      }
+      const [signerAddress, signerChain] = await Promise.all([signer.getAddress(), signer.getChainId()]);
+      if (
+        !mounted.current ||
+        signerAddress.toLowerCase() !== address.toLowerCase() ||
+        signerChain !== chainId || walletContext.current.chainId !== chainId ||
+        walletContext.current.address?.toLowerCase() !== address.toLowerCase()
+      ) {
+        throw new Error("The connected wallet or network changed. Review the draft before submitting again.");
+      }
+      const transaction = await signer.sendTransaction(reviewedTransaction);
+      if (!isRevisionId(transaction.hash)) throw new Error("The wallet did not return a valid transaction hash.");
+      if (mounted.current) setSubmission({ hash: transaction.hash, candidateId, candidateProposalHash });
+    } catch (error) {
+      busy.current = false;
+      if (mounted.current) {
+        setSubmitting(false);
+        setSubmissionError(composerErrorMessage(error));
+      }
+    } finally {
+      if (mounted.current) setIsSubmittingRequest(false);
+    }
+  };
 
   const isMounted = useIsMounted();
   if (!isMounted) return <Fragment />;
 
-  const hasBalance = userVotes && userVotes >= (currentThreshold || 0);
+  let submittedProposalId: Hex | undefined;
+  if (isSuccess && !isCandidate && addresses?.governor) {
+    for (const log of receipt.data?.logs ?? []) {
+      if (log.address.toLowerCase() !== addresses.governor.toLowerCase()) continue;
+      try {
+        if (editedProposal) {
+          const event = decodeEventLog({
+            abi: governorV3Abi,
+            eventName: "ProposalUpdated",
+            data: log.data as Hex,
+            topics: log.topics as [Hex, ...Hex[]],
+          });
+          if (event.args.oldProposalId === editedProposal.proposalId) {
+            submittedProposalId = event.args.newProposalId;
+          }
+        } else {
+          const event = new ethers.utils.Interface(GovernorABI).parseLog(log);
+          if (event?.name === "ProposalCreated" && isRevisionId(event.args.proposalId)) {
+            submittedProposalId = event.args.proposalId;
+          }
+        }
+      } catch {
+        // The Governor can emit several event types in a successful receipt.
+      }
+    }
+  }
+
+  const canSubmit = hasValidContent && hasValidTransactions && hasConfirmedCustomTransactions &&
+    !isResolving && !issue && !unchanged && (!original || dirty) && (!editedProposal || Boolean(updateMessage));
   const disabled =
-    !hasBalance || !shouldPrepare || !write || isSuccess || isLoading;
+    !hasBalance || !canSubmit || !signer || !addresses?.governor ||
+    isSuccess || isPending || isSubmittingRequest;
   const showsSubmitLabel =
     hasBalance &&
     hasValidContent &&
     hasValidTransactions &&
     hasConfirmedCustomTransactions &&
     !isResolving &&
+    !issue &&
+    !unchanged &&
     !isSuccess;
   const buttonTone = showsSubmitLabel
     ? "yc-proposal-submit-active bg-skin-button-accent hover:bg-skin-button-accent-hover"
@@ -1092,14 +1471,35 @@ const SubmitButton = () => {
   const buttonClass = `yc-dark-submit-blue flex min-h-12 w-full items-center justify-center rounded-[18px] px-4 py-3 text-center font-heading text-base leading-tight text-skin-inverted shadow-[0px_4.02px_0px_0px_#0464BC] transition enabled:hover:-translate-y-0.5 enabled:hover:shadow-[0px_6px_0px_0px_#0464BC] enabled:active:translate-y-1 enabled:active:shadow-none disabled:cursor-not-allowed ${buttonTone}`;
 
   const getButtonLabel = () => {
-    if (!hasBalance) return "You don't have enough votes to submit a proposal";
+    if (isSuccess) return isCandidate ? "Candidate published" : editedProposal ? "Proposal updated" : "Proposal submitted";
+    if (isSubmittingRequest) return "Check your wallet";
+    if (isPending) return "Waiting for confirmation";
+    if (issue) return issue;
+    if (!hasBalance) {
+      return typeof currentThreshold === "number" && typeof userVotes === "number"
+        ? `You need at least ${currentThreshold + 1} votes to submit a proposal`
+        : "Checking voting power…";
+    }
     if (!hasValidContent) return "Add a title and description";
     if (isResolving) return "Resolving ENS names";
     if (!hasValidTransactions) return "Complete every proposal action";
     if (!hasConfirmedCustomTransactions) return "Confirm custom calldata";
-    if (isSuccess) return "Proposal submitted";
+    if (unchanged || (original && !dirty)) return "Change the title, description, or actions";
+    if (editedProposal && !updateMessage) return "Add a reason for the update";
+    if (editedProposal) return "Submit proposal update";
+    if (editedCandidate) return "Publish candidate update";
+    if (isCandidate) return "Publish candidate";
     return "Submit proposal";
   };
+  const announcedStatus = isSuccess
+    ? "Transaction confirmed."
+    : isReverted
+      ? "Transaction reverted."
+      : isPending
+        ? "Waiting for transaction confirmation."
+        : isSubmittingRequest
+          ? "Preparing your wallet request."
+          : "";
 
   return (
     <div className="flex flex-col gap-6">
@@ -1108,27 +1508,54 @@ const SubmitButton = () => {
         transactions={validTransactions}
         hasValidContent={hasValidContent}
         hasValidTransactions={hasValidTransactions}
+        isCandidate={isCandidate}
       />
 
+      {Number(updatablePeriod) > 0 && (
+        <p className="text-sm text-secondary">
+          After submission, the edit window lasts {Math.round(Number(updatablePeriod) / 3600 * 100) / 100} hours. Voting opens after the edit window and voting delay.
+        </p>
+      )}
+      {editedCandidate && (
+        <p className="text-sm text-secondary">Sponsors will need to sign the updated candidate again.</p>
+      )}
       <AuthWrapper className={buttonClass}>
         <button
-          onClick={() => write?.()}
+          onClick={() => void submit()}
           disabled={disabled}
           type="button"
           className={buttonClass}
         >
-          {isSuccess ? (
-            <span className="flex items-center gap-2">
-              {getButtonLabel()}
-              <CheckCircleIcon className="h-5" />
-            </span>
-          ) : isLoading ? (
-            <Image src="/spinner.svg" alt="spinner" width={25} height={25} />
-          ) : (
-            getButtonLabel()
-          )}
+          {getButtonLabel()}
         </button>
       </AuthWrapper>
+      <p role="status" className="sr-only">{announcedStatus}</p>
+      {submissionError && <p role="alert" className="text-sm text-skin-base">{submissionError}</p>}
+      {submission && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+          {isReverted && <span>Transaction reverted. Review the draft and try again.</span>}
+          {receipt.error && !isReverted && (
+            <>
+              <span>Confirmation could not be checked.</span>
+              <button type="button" onClick={() => void receipt.refetch()} className="underline">Check again</button>
+            </>
+          )}
+          {isSuccess && <span>Transaction confirmed. It may take a moment to appear on the site.</span>}
+          <a href={`${ETHERSCAN_BASEURL}/tx/${submission.hash}`} target="_blank" rel="noreferrer" className="underline">
+            View transaction
+          </a>
+          {isSuccess && (submission.candidateId || submittedProposalId) && (
+            <Link
+              href={submission.candidateId
+                ? `/candidates/${submission.candidateId}?published=1&revision=${submission.candidateProposalHash}`
+                : getYellowProposalRevisionPath(submittedProposalId!)}
+              className="underline"
+            >
+              {submission.candidateId ? "View candidate" : "View proposal"}
+            </Link>
+          )}
+        </div>
+      )}
     </div>
   );
 };
@@ -1138,11 +1565,13 @@ const ProposalSubmissionPreview = ({
   transactions,
   hasValidContent,
   hasValidTransactions,
+  isCandidate,
 }: {
   description: string;
   transactions: PreparedTransaction[];
   hasValidContent: boolean;
   hasValidTransactions: boolean;
+  isCandidate: boolean;
 }) => {
   const previewTitle = getProposalName(description);
   const previewDescription = getProposalDescription(description);
@@ -1153,7 +1582,7 @@ const ProposalSubmissionPreview = ({
     <div className="yc-proposal-final-preview flex flex-col gap-5">
       <div>
         <p className="font-heading text-sm uppercase tracking-wide text-secondary">
-          Final proposal preview
+          {isCandidate ? "Final candidate preview" : "Final proposal preview"}
         </p>
         <h3 className="mt-2 break-words font-heading text-[28px] font-semibold leading-none text-skin-base md:text-[34px]">
           {previewTitle || "Untitled proposal"}
@@ -1328,13 +1757,14 @@ const getTransactionReadinessIssue = (
 };
 
 const HTMLTextEditor = () => {
-  const props = { name: "summary", type: "text", id: "summary" };
+  const props = { name: "summary", id: "proposal-description" };
   const [_, meta, helpers] = useField(props.name);
   const { value } = meta;
   const { setValue } = helpers;
 
   return (
     <textarea
+      required
       className="mt-2 min-h-[250px] w-full rounded-xl border border-skin-stroke bg-white p-4 font-body text-base text-skin-base outline-none transition placeholder:text-skin-muted focus:border-skin-highlight"
       value={value || ""}
       onChange={(event) => setValue(event.target.value)}

@@ -1,4 +1,5 @@
 import { Proposal } from "@/services/nouns-builder/governor";
+import { PROPOSAL_STATE_REPLACED, PROPOSAL_STATE_UPDATABLE } from "@/utils/proposal-lifecycle";
 import { Fragment } from "react";
 
 const baseClassName =
@@ -67,6 +68,18 @@ export default function ProposalStatus({
       return (
         <div className={`${statusClassName} bg-skin-proposal-danger text-white`}>
           Vetoed
+        </div>
+      );
+    case PROPOSAL_STATE_UPDATABLE:
+      return (
+        <div className={`${statusClassName} bg-[#ffcc00] text-[#212529]`}>
+          Updatable
+        </div>
+      );
+    case PROPOSAL_STATE_REPLACED:
+      return (
+        <div className={`${statusClassName} bg-skin-proposal-muted text-white`}>
+          Replaced
         </div>
       );
     default:
