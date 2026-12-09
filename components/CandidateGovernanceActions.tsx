@@ -472,7 +472,7 @@ export default function CandidateGovernanceActions({ candidate, historic, onRefr
                 <p className="text-sm font-semibold">You sponsored this revision.</p>
               ) : support.viewerVotes > 0n && support.calls.targets.length > 0 ? (
                 <>
-                  <button type="button" className={`${raisedButtonClass} ${signalButtonTones[effectiveSignal]} w-full`} disabled={busy || !signer} onClick={() =>
+                  <button type="button" className={`${blueButtonClass} w-full`} disabled={busy || !signer} onClick={() =>
                     signedCurrent ? void withAction("publish", publishSponsorship) : void withAction("sign", signSponsorship)}>
                     {signedCurrent ? "Publish sponsorship" : "Sign sponsorship"}
                   </button>
@@ -502,7 +502,7 @@ export default function CandidateGovernanceActions({ candidate, historic, onRefr
                   </select>
                 </label>
               )}
-              <button type="submit" className={blueButtonClass} disabled={busy || !signer || (!comment.trim() && effectiveSignal === "NONE")}>
+              <button type="submit" className={`${raisedButtonClass} ${signalButtonTones[effectiveSignal]}`} disabled={busy || !signer || (!comment.trim() && effectiveSignal === "NONE")}>
                 Publish {effectiveSignal === "NONE" ? "comment" : "signal"}
               </button>
             </form>
