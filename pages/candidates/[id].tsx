@@ -16,7 +16,11 @@ import remarkGfm from "remark-gfm";
 const markdownClasses = "prose mt-4 max-w-none break-words text-skin-base prose-headings:text-skin-base prose-strong:text-skin-base prose-a:text-skin-base prose-code:text-skin-base";
 const sectionClasses = "yc-dark-surface rounded-2xl border border-skin-stroke bg-skin-fill p-5 sm:p-7";
 const candidateDate = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
-const signalLabel = { FOR: "For", AGAINST: "Against", ABSTAIN: "Abstain", NONE: "" };
+const discussionSignals = {
+  FOR: { label: "For", color: "text-green-700 [[data-theme=dark]_&]:text-green-400" },
+  AGAINST: { label: "Against", color: "text-red-700 [[data-theme=dark]_&]:text-red-400" },
+  ABSTAIN: { label: "Abstain", color: "text-neutral-600 [[data-theme=dark]_&]:text-neutral-400" },
+};
 const candidatesBack = { href: "/candidates", label: "Back to candidates" };
 
 export default function CandidatePage() {
@@ -130,8 +134,11 @@ export default function CandidatePage() {
                     <li key={comment.id} className="py-4 first:pt-0 last:pb-0">
                       <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-skin-muted">
                         <WalletIdentityLink address={comment.commenter} className="font-bold text-skin-base underline" />
-                        {signalLabel[comment.support] && (
-                          <span>{signalLabel[comment.support]} · {comment.voteWeight} {comment.voteWeight === "1" ? "vote" : "votes"}</span>
+                        {comment.support !== "NONE" && (
+                          <span>
+                            <span className={discussionSignals[comment.support].color}>{discussionSignals[comment.support].label}</span>
+                            {" · "}{comment.voteWeight} {comment.voteWeight === "1" ? "vote" : "votes"}
+                          </span>
                         )}
                         <span>{candidateDate.format(Number(comment.createdAt) * 1_000)}</span>
                       </div>
