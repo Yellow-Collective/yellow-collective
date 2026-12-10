@@ -54,7 +54,7 @@ const signalButtonTones: Record<CandidateSignal, string> = {
   AGAINST: "bg-skin-proposal-danger enabled:hover:bg-[#b91c1c] [--candidate-action-shadow:#a90f0c]",
   ABSTAIN: "bg-skin-proposal-muted enabled:hover:bg-[#626262] [--candidate-action-shadow:#4f4f4f]",
 };
-const blueButtonClass = `${raisedButtonClass} ${signalButtonTones.NONE}`;
+const sponsorshipButtonClass = `${raisedButtonClass} ${signalButtonTones.NONE} w-full max-sm:px-2`;
 const secondaryButtonClass = "rounded-lg border border-skin-stroke px-3 py-2 font-heading text-sm font-bold disabled:cursor-not-allowed disabled:opacity-55";
 const statusLabels = {
   sign: "Confirm the sponsorship signature in your wallet.",
@@ -362,7 +362,7 @@ export default function CandidateGovernanceActions({ candidate, historic, onRefr
 
   const showSponsorshipActions = !formalProposalId && !candidate.current.revoked && !historic && !supportError && support?.isAttested;
   const discussionLink = (
-    <a href="#discussion" className={`${governanceSecondaryButtonClass} shrink-0`}>
+    <a href="#discussion" className={`${governanceSecondaryButtonClass} shrink-0 !py-2 leading-tight`}>
       Discussion
     </a>
   );
@@ -406,7 +406,7 @@ export default function CandidateGovernanceActions({ candidate, historic, onRefr
             <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
               <div>
                 <div className="font-heading text-3xl font-bold">{currentVotes.toString()} / {support.required.toString()}</div>
-                <p className="mt-1 text-sm text-skin-muted">Votes toward proposal submission</p>
+                <p className="mt-1 text-skin-muted">Votes needed</p>
               </div>
               <dl className="flex flex-wrap gap-x-8 gap-y-3 text-sm">
                 <div className="flex flex-col-reverse gap-1">
@@ -442,7 +442,7 @@ export default function CandidateGovernanceActions({ candidate, historic, onRefr
             {discussionLink}
             <div className="min-w-[8rem] flex-1 space-y-3">
               {!address ? (
-                <button type="button" className={`${blueButtonClass} w-full`} onClick={openConnectModal} disabled={!openConnectModal}>Connect wallet</button>
+                <button type="button" className={sponsorshipButtonClass} onClick={openConnectModal} disabled={!openConnectModal}>Connect wallet</button>
               ) : !onBase ? (
                 switchNetworkAsync ? (
                   <button type="button" className={buttonClass} onClick={() => {
@@ -472,7 +472,7 @@ export default function CandidateGovernanceActions({ candidate, historic, onRefr
                 <p className="text-sm font-semibold">You sponsored this revision.</p>
               ) : support.viewerVotes > 0n && support.calls.targets.length > 0 ? (
                 <>
-                  <button type="button" className={`${blueButtonClass} w-full`} disabled={busy || !signer} onClick={() =>
+                  <button type="button" className={sponsorshipButtonClass} disabled={busy || !signer} onClick={() =>
                     signedCurrent ? void withAction("publish", publishSponsorship) : void withAction("sign", signSponsorship)}>
                     {signedCurrent ? "Publish sponsorship" : "Sign sponsorship"}
                   </button>
@@ -492,16 +492,14 @@ export default function CandidateGovernanceActions({ candidate, historic, onRefr
                 value={comment} disabled={busy} onChange={(event) => setComment(event.target.value)} />
               <div className="flex items-center gap-1.5 sm:gap-2">
                 {support.viewerCanSignal && (
-                  <label className="flex shrink-0 items-center gap-1.5 text-sm sm:gap-2">
-                    Signal
-                    <select className="rounded-lg border border-skin-stroke bg-skin-backdrop px-2 py-1 text-skin-base"
-                      value={effectiveSignal} disabled={busy} onChange={(event) => setSignal(event.target.value as CandidateSignal)}>
-                      <option value="NONE">No signal</option>
-                      <option value="FOR">For</option>
-                      <option value="AGAINST">Against</option>
-                      <option value="ABSTAIN">Abstain</option>
-                    </select>
-                  </label>
+                  <select aria-label="Signal"
+                    className="min-h-11 shrink-0 self-stretch rounded-[18px] border border-skin-stroke bg-skin-backdrop px-4 py-2 font-heading text-base leading-tight text-skin-base max-sm:px-2"
+                    value={effectiveSignal} disabled={busy} onChange={(event) => setSignal(event.target.value as CandidateSignal)}>
+                    <option value="NONE">No signal</option>
+                    <option value="FOR">For</option>
+                    <option value="AGAINST">Against</option>
+                    <option value="ABSTAIN">Abstain</option>
+                  </select>
                 )}
                 <button type="submit" className={`${raisedButtonClass} ${signalButtonTones[effectiveSignal]} min-w-0 max-sm:px-2`} disabled={busy || !signer || (!comment.trim() && effectiveSignal === "NONE")}>
                   Publish {effectiveSignal === "NONE" ? "comment" : "signal"}
