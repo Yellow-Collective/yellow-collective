@@ -1,10 +1,52 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import test from "node:test";
-import { BigNumber, providers } from "ethers";
-import { Interface } from "ethers6";
+import { BigNumber, Wallet, providers, utils } from "ethers";
+import { Interface, SigningKey as SigningKeyV6 } from "ethers6";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+
+test("both WalletConnect query parsers can call the patched URI decoder", () => {
+  const require = createRequire(import.meta.url);
+  for (const packageName of ["@walletconnect/utils", "@walletconnect/legacy-utils"]) {
+    const requireFromWalletConnect = createRequire(require.resolve(packageName));
+    const { parse } = requireFromWalletConnect("query-string");
+    assert.equal(parse("relay-protocol=irn&label=Yellow%20Collective")["label"], "Yellow Collective");
+  }
+});
+
+test("Ethers v5 keeps its wallet and signing-key formats with the replacement signer", async () => {
+  // Public fixture keys for local unit tests only.
+  const privateKey = utils.hexZeroPad("0x01", 32);
+  const peerKey = utils.hexZeroPad("0x02", 32);
+  const signer = new utils.SigningKey(privateKey);
+  const peer = new utils.SigningKey(peerKey);
+  const referenceSigner = new SigningKeyV6(privateKey);
+  const digest = utils.id("Signing-key compatibility fixture");
+  const signature = signer.signDigest(digest);
+  const referenceSignature = referenceSigner.sign(digest);
+
+  assert.equal(utils.SigningKey.isSigningKey(signer), true);
+  assert.equal(signature.r, referenceSignature.r);
+  assert.equal(signature.s, referenceSignature.s);
+  assert.equal(signature.recoveryParam, referenceSignature.yParity);
+  assert.equal(utils.recoverPublicKey(digest, signature), signer.publicKey);
+  assert.equal(utils.computePublicKey(signer.compressedPublicKey), signer.publicKey);
+  assert.equal(signer._addPoint(peer.publicKey), SigningKeyV6.addPoints(signer.publicKey, peer.publicKey, true));
+  assert.equal(signer.computeSharedSecret(peer.compressedPublicKey), utils.hexDataSlice(referenceSigner.computeSharedSecret(peer.publicKey), 1, 33));
+
+  const wallet = new Wallet(signer);
+  const signed = await wallet.signTransaction({
+    chainId: 8453,
+    to: utils.computeAddress(peer.publicKey),
+    nonce: 0,
+    gasLimit: 21_000,
+    gasPrice: 1,
+    value: 0,
+  });
+  assert.equal(utils.parseTransaction(signed).from, wallet.address);
+});
 
 test("Farcaster Mini App connector stays out of the normal wallet config", () => {
   const walletConfig = read("configs/wallet.ts");

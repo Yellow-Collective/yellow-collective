@@ -1,0 +1,14 @@
+{
+  "name": "@yellow-collective/ethers-v5-signing-key",
+  "version": "5.8.0",
+  "private": true,
+  "description": "Ethers v5 signing-key API backed by Noble secp256k1.",
+  "main": "index.cjs",
+  "types": "index.d.ts",
+  "dependencies": {
+    "@ethersproject/bytes": "5.8.0",
+    "@ethersproject/logger": "5.8.0",
+    "@ethersproject/properties": "5.8.0",
+    "@noble/curves": "1.9.7"
+  }
+}

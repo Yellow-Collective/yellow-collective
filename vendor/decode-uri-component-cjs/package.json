@@ -1,0 +1,10 @@
+{
+  "name": "@yellow-collective/decode-uri-component-cjs",
+  "version": "0.5.1",
+  "private": true,
+  "description": "CommonJS entry point for the patched upstream decoder used by WalletConnect's query-string.",
+  "main": "index.cjs",
+  "dependencies": {
+    "decode-uri-component-esm": "npm:decode-uri-component@0.5.1"
+  }
+}
